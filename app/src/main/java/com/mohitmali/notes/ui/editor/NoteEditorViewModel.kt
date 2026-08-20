@@ -34,7 +34,7 @@ data class NoteEditorUiState(
     val createdAt: Long = System.currentTimeMillis(),
 )
 
-@OptIn(ExperimentalCoroutinesApi::class)
+@OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 @HiltViewModel
 class NoteEditorViewModel @Inject constructor(
     private val repository: NoteRepository,
