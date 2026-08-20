@@ -1,0 +1,31 @@
+<resources>
+    <string name="app_name">Notes</string>
+    <string name="notes_list_title">Notes</string>
+    <string name="search_hint">Search notes</string>
+    <string name="empty_notes">No notes yet. Tap + to create one.</string>
+    <string name="empty_trash">Trash is empty.</string>
+    <string name="new_note_title_hint">Title</string>
+    <string name="new_note_body_hint">Start typing…</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_restore">Restore</string>
+    <string name="action_pin">Pin</string>
+    <string name="action_unpin">Unpin</string>
+    <string name="action_favorite">Favorite</string>
+    <string name="action_unfavorite">Unfavorite</string>
+    <string name="trash_title">Trash</string>
+    <string name="cd_toggle_layout">Toggle grid or list layout</string>
+    <string name="cd_note_options">More options</string>
+    <string name="delete_forever">Delete forever</string>
+    <string name="empty_trash_confirm">Delete permanently? This cannot be undone.</string>
+    <string name="color_none">No color</string>
+    <string name="color_red">Red</string>
+    <string name="color_orange">Orange</string>
+    <string name="color_yellow">Yellow</string>
+    <string name="color_green">Green</string>
+    <string name="color_blue">Blue</string>
+    <string name="color_purple">Purple</string>
+    <string name="color_pink">Pink</string>
+    <string name="save_error">Couldn\'t save. Tap to retry.</string>
+    <string name="delete_error">Couldn\'t delete. Tap to retry.</string>
+    <string name="load_error">Couldn\'t load this note. Tap to retry.</string>
+</resources>
