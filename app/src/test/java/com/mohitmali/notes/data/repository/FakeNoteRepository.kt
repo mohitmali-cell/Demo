@@ -17,6 +17,12 @@ class FakeNoteRepository : NoteRepository {
     /** Simulates a slow `getNote` lookup, e.g. to test races with in-flight edits. */
     var loadDelayMillis = 0L
 
+    /** When set, the next `getNote` call throws this instead of returning a result. */
+    var getNoteError: Exception? = null
+
+    /** When set, the next `saveNote` call throws this instead of writing. */
+    var saveNoteError: Exception? = null
+
     fun setNotes(notes: List<Note>) {
         state.value = notes
     }
@@ -45,10 +51,12 @@ class FakeNoteRepository : NoteRepository {
 
     override suspend fun getNote(id: Long): Note? {
         if (loadDelayMillis > 0) delay(loadDelayMillis)
+        getNoteError?.let { throw it }
         return state.value.find { it.id == id }
     }
 
     override suspend fun saveNote(note: Note): Long {
+        saveNoteError?.let { throw it }
         val id = if (note.id == 0L) nextId++ else note.id
         val toSave = note.copy(id = id)
         state.value = state.value.filterNot { it.id == id } + toSave

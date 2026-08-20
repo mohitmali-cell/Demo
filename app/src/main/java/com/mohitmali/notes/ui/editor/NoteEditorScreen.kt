@@ -72,13 +72,24 @@ fun NoteEditorScreen(
         }
     }
 
-    // Covers the system back gesture/button, which bypasses the top-bar icon below.
-    BackHandler {
+    // Only navigates away once the final flush actually succeeds, so a save failure keeps
+    // the user on screen (with uiState.saveError driving a retry) instead of losing the
+    // edit behind a navigation that already happened. Shared by the system back
+    // gesture/button (BackHandler) and the top-bar back icon below.
+    fun requestBack() {
         scope.launch {
-            viewModel.flushPendingSave()
-            onBack()
+            try {
+                viewModel.flushPendingSave()
+                onBack()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Stay on screen; uiState.saveError now reflects the failure.
+            }
         }
     }
+
+    BackHandler { requestBack() }
 
     DisposableEffect(Unit) {
         // Best-effort only: BackHandler and the icons below already await their save/delete
@@ -92,12 +103,7 @@ fun NoteEditorScreen(
             TopAppBar(
                 title = {},
                 navigationIcon = {
-                    IconButton(onClick = {
-                        scope.launch {
-                            viewModel.flushPendingSave()
-                            onBack()
-                        }
-                    }) {
+                    IconButton(onClick = ::requestBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
                     }
                 },
@@ -140,6 +146,11 @@ fun NoteEditorScreen(
                 TextButton(onClick = ::requestDelete) {
                     Text(stringResource(R.string.delete_error))
                 }
+            }
+            if (uiState.loadError) {
+                // Not a TextButton: there's no retry action wired to it, since re-emitting an
+                // autosave request would just hit the same loadError skip in persist().
+                Text(stringResource(R.string.load_error))
             }
             TextField(
                 value = uiState.title,

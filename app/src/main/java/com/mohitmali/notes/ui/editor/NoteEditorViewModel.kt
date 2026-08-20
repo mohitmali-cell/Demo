@@ -38,6 +38,11 @@ data class NoteEditorUiState(
     val createdAt: Long = System.currentTimeMillis(),
     val saveError: Boolean = false,
     val deleteError: Boolean = false,
+    // Set when the initial load of an existing note throws. `persist()` treats this as
+    // permanently unsafe to write: the in-memory state is still the pre-load default
+    // (blank) for every field the user hasn't touched, so saving it would overwrite the
+    // real note we simply failed to read.
+    val loadError: Boolean = false,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
@@ -83,24 +88,33 @@ class NoteEditorViewModel @Inject constructor(
      */
     private val initialLoadJob: Job? = argNoteId?.let { id ->
         viewModelScope.launch {
-            val existing = repository.getNote(id)
-            val current = _uiState.value
-            _uiState.value = if (existing == null) {
-                current.copy(isLoading = false)
-            } else {
-                current.copy(
-                    noteId = existing.id,
-                    title = if (titleEdited) current.title else existing.title,
-                    content = if (contentEdited) current.content else existing.content,
-                    colorHex = if (colorEdited) current.colorHex else existing.colorHex,
-                    isPinned = if (pinnedEdited) current.isPinned else existing.isPinned,
-                    isFavorite = if (favoriteEdited) current.isFavorite else existing.isFavorite,
-                    isLoading = false,
-                    // Once deleted (e.g. the user hit delete before this load resolved),
-                    // never let a load result revert that.
-                    isDeleted = current.isDeleted || existing.isDeleted,
-                    createdAt = existing.createdAt,
-                )
+            try {
+                val existing = repository.getNote(id)
+                val current = _uiState.value
+                _uiState.value = if (existing == null) {
+                    current.copy(isLoading = false)
+                } else {
+                    current.copy(
+                        noteId = existing.id,
+                        title = if (titleEdited) current.title else existing.title,
+                        content = if (contentEdited) current.content else existing.content,
+                        colorHex = if (colorEdited) current.colorHex else existing.colorHex,
+                        isPinned = if (pinnedEdited) current.isPinned else existing.isPinned,
+                        isFavorite = if (favoriteEdited) current.isFavorite else existing.isFavorite,
+                        isLoading = false,
+                        // Once deleted (e.g. the user hit delete before this load resolved),
+                        // never let a load result revert that.
+                        isDeleted = current.isDeleted || existing.isDeleted,
+                        createdAt = existing.createdAt,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // `Job.join()` in `persist()` completes normally even though this coroutine
+                // threw — it does not rethrow like `Deferred.await()` would. loadError is
+                // what actually blocks `persist()` from writing the still-default state.
+                _uiState.value = _uiState.value.copy(isLoading = false, loadError = true)
             }
         }
     }
@@ -170,9 +184,23 @@ class NoteEditorViewModel @Inject constructor(
      * Flushes any pending debounced save and suspends until it's done. Call this from the
      * caller's own coroutine scope before navigating away (see [deleteNote] for why it's a
      * plain suspend function rather than something launched internally).
+     *
+     * Unlike [safePersist] (used by the autosave collector, which must survive a failure to
+     * keep listening for later edits), this rethrows: the caller is about to navigate away,
+     * and if the write didn't actually happen, navigating anyway would silently lose the
+     * edit. The caller is expected to catch this and stay on screen instead, where
+     * `saveError` (set below before rethrowing) drives a retry affordance.
      */
     suspend fun flushPendingSave() {
-        safePersist()
+        try {
+            persist()
+            _uiState.value = _uiState.value.copy(saveError = false)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _uiState.value = _uiState.value.copy(saveError = true)
+            throw e
+        }
     }
 
     /**
@@ -210,6 +238,12 @@ class NoteEditorViewModel @Inject constructor(
             // stale snapshot, which is what prevented duplicate-inserting a new note.
             val state = _uiState.value
             if (state.isDeleted) return@withLock // deleted while this save was queued; don't resurrect it
+            // The load failed, so title/content/etc. are still the pre-load default (blank)
+            // for every untouched field, not the note's real content — writing that would
+            // destroy data instead of merely losing a race. Skip, don't throw: this isn't a
+            // failed write, it's a deliberate refusal to write untrustworthy state, so it
+            // shouldn't block navigation away from the note the way a real save failure does.
+            if (state.loadError) return@withLock
             // Only a brand-new, still-unsaved note is worth skipping when blank; an existing
             // note the user cleared out should still have that clear persisted.
             if (state.noteId == null && state.title.isBlank() && state.content.isBlank()) return@withLock

@@ -257,4 +257,65 @@ class NoteEditorViewModelTest {
 
         collectJob.cancel()
     }
+
+    @Test
+    fun `flushPendingSave rethrows and keeps saveError set when the write fails`() = runTest {
+        val vm = viewModel()
+        val collectJob = launch { vm.uiState.collect {} }
+        advanceUntilIdle()
+
+        vm.onContentChange("Should not be lost")
+        repository.saveNoteError = RuntimeException("boom")
+
+        var threw = false
+        try {
+            vm.flushPendingSave()
+        } catch (e: Exception) {
+            threw = true
+        }
+
+        // A failed final flush must be visible to the caller (NoteEditorScreen navigates
+        // only after flushPendingSave() succeeds) and must not silently drop the edit.
+        assertThat(threw).isTrue()
+        assertThat(vm.uiState.value.saveError).isTrue()
+        assertThat(vm.uiState.value.noteId).isNull()
+
+        // Once the underlying write starts succeeding again (e.g. the user retries), the
+        // exact same content is not lost — it's still sitting in uiState, ready to persist.
+        repository.saveNoteError = null
+        vm.flushPendingSave()
+        assertThat(vm.uiState.value.saveError).isFalse()
+        val id = vm.uiState.value.noteId
+        assertThat(id).isNotNull()
+        assertThat(repository.getNote(id!!)?.content).isEqualTo("Should not be lost")
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `a failed initial load blocks persist from writing blank state over the real note`() = runTest {
+        val id = repository.saveNote(Note(title = "Original", content = "Original body"))
+        repository.getNoteError = RuntimeException("boom")
+        val vm = viewModel(noteId = id)
+        val collectJob = launch { vm.uiState.collect {} }
+        advanceUntilIdle() // load throws; Job.join() alone would not surface that to persist()
+
+        assertThat(vm.uiState.value.loadError).isTrue()
+
+        vm.onTitleChange("Typed after load failed")
+        advanceTimeBy(500)
+        advanceUntilIdle() // debounced autosave fires; must be a no-op, not a blank overwrite
+
+        // flushPendingSave() does not throw here: refusing to write untrustworthy state is
+        // a deliberate skip, not a failed write, so it must not trap the user on this screen
+        // the way a genuine save failure (see the test above) does.
+        vm.flushPendingSave()
+
+        repository.getNoteError = null
+        val saved = repository.getNote(id)
+        assertThat(saved?.title).isEqualTo("Original")
+        assertThat(saved?.content).isEqualTo("Original body")
+
+        collectJob.cancel()
+    }
 }

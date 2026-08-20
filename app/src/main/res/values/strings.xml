@@ -27,4 +27,5 @@
     <string name="color_pink">Pink</string>
     <string name="save_error">Couldn\'t save. Tap to retry.</string>
     <string name="delete_error">Couldn\'t delete. Tap to retry.</string>
+    <string name="load_error">Couldn\'t load this note. Changes here won\'t be saved.</string>
 </resources>
