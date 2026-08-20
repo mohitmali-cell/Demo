@@ -98,18 +98,29 @@ class NoteEditorViewModelTest {
     }
 
     @Test
-    fun `onDeleteNote moves the note to trash`() = runTest {
+    fun `deleteNote moves the note to trash`() = runTest {
         val id = repository.saveNote(Note(title = "Bye"))
         val vm = viewModel(noteId = id)
         val collectJob = launch { vm.uiState.collect {} }
         advanceUntilIdle()
 
-        vm.onDeleteNote()
-        advanceUntilIdle()
+        vm.deleteNote()
 
         assertThat(repository.getNote(id)?.isDeleted).isTrue()
 
         collectJob.cancel()
+    }
+
+    @Test
+    fun `deleteNote completes as an awaited call, not a fire-and-forget viewModelScope job`() = runTest {
+        val id = repository.saveNote(Note(title = "Bye"))
+        val vm = viewModel(noteId = id)
+
+        // Deliberately no advanceUntilIdle(): if deleteNote() were internally a
+        // viewModelScope.launch, this assertion would fail because nothing pumped it.
+        vm.deleteNote()
+
+        assertThat(repository.getNote(id)?.isDeleted).isTrue()
     }
 
     @Test
@@ -120,13 +131,26 @@ class NoteEditorViewModelTest {
 
         vm.onContentChange("Quick note")
         vm.flushPendingSave()
-        advanceUntilIdle()
 
         val id = vm.uiState.value.noteId
         assertThat(id).isNotNull()
         assertThat(repository.getNote(id!!)?.content).isEqualTo("Quick note")
 
         collectJob.cancel()
+    }
+
+    @Test
+    fun `flushPendingSave completes as an awaited call, not a fire-and-forget viewModelScope job`() = runTest {
+        val vm = viewModel()
+
+        vm.onContentChange("Direct save")
+        // Deliberately no advanceUntilIdle(): if flushPendingSave() were internally a
+        // viewModelScope.launch, this assertion would fail because nothing pumped it.
+        vm.flushPendingSave()
+
+        val id = vm.uiState.value.noteId
+        assertThat(id).isNotNull()
+        assertThat(repository.getNote(id!!)?.content).isEqualTo("Direct save")
     }
 
     @Test
@@ -138,8 +162,8 @@ class NoteEditorViewModelTest {
 
         // Edit (queues a debounced save), then delete before the debounce fires.
         vm.onTitleChange("Edited after delete request")
-        vm.onDeleteNote()
-        advanceUntilIdle() // lets both the delete and the (still-pending) debounced save run
+        vm.deleteNote()
+        advanceUntilIdle() // lets the still-pending debounced save run too
 
         val saved = repository.getNote(id)
         assertThat(saved?.isDeleted).isTrue()
@@ -154,12 +178,46 @@ class NoteEditorViewModelTest {
         advanceUntilIdle()
 
         vm.onContentChange("Only once")
-        // Mirrors NoteEditorScreen: the back-arrow IconButton flushes, then onDispose flushes too.
-        vm.flushPendingSave()
-        vm.flushPendingSave()
+        // Mirrors NoteEditorScreen: the back-arrow's awaited flush racing the onDispose
+        // best-effort flush, both launched independently rather than sequentially awaited.
+        val flush1 = launch { vm.flushPendingSave() }
+        val flush2 = launch { vm.flushPendingSave() }
         advanceUntilIdle()
+        flush1.join()
+        flush2.join()
 
         assertThat(repository.observeActiveNotes().first()).hasSize(1)
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `editing only the title before load resolves preserves the rest of the loaded note`() = runTest {
+        val original = Note(
+            title = "Original title",
+            content = "Original body",
+            colorHex = "#FFCDD2",
+            isPinned = true,
+            isFavorite = true,
+        )
+        val id = repository.saveNote(original)
+        repository.loadDelayMillis = 1_000
+        val vm = viewModel(noteId = id)
+        val collectJob = launch { vm.uiState.collect {} }
+
+        // User edits only the title before repository.getNote(id) resolves.
+        advanceTimeBy(100)
+        vm.onTitleChange("Edited before load resolved")
+        // The debounce fires at t=500, well before the load resolves at t=1000: persist()
+        // joins the load first, so it writes the merged (not pre-load-default) state.
+        advanceUntilIdle()
+
+        val saved = repository.getNote(id)
+        assertThat(saved?.title).isEqualTo("Edited before load resolved")
+        assertThat(saved?.content).isEqualTo("Original body")
+        assertThat(saved?.colorHex).isEqualTo("#FFCDD2")
+        assertThat(saved?.isPinned).isTrue()
+        assertThat(saved?.isFavorite).isTrue()
 
         collectJob.cancel()
     }

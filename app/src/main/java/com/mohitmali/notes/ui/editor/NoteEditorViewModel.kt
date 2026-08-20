@@ -10,6 +10,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -36,6 +37,7 @@ data class NoteEditorUiState(
     val isDeleted: Boolean = false,
     val createdAt: Long = System.currentTimeMillis(),
     val saveError: Boolean = false,
+    val deleteError: Boolean = false,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
@@ -60,93 +62,126 @@ class NoteEditorViewModel @Inject constructor(
      */
     private val saveMutex = Mutex()
 
-    /** True once the user has typed or toggled something, so a slow initial load can't clobber it. */
-    @Volatile
-    private var hasUserEdit = false
+    // Per-field "the user has touched this" flags. Needed because the initial load is
+    // async: if the user edits only the title before `getNote` resolves, applying the
+    // loaded note wholesale would blow away that edit, but *skipping* the load wholesale
+    // (as a single hasUserEdit flag would) would just as badly blow away every field the
+    // user *hasn't* touched yet (e.g. autosave would then write back a blank body).
+    // Read from the load coroutine and written from UI callbacks, both of which run on
+    // viewModelScope's Main.immediate dispatcher, so no extra synchronization is needed.
+    private var titleEdited = false
+    private var contentEdited = false
+    private var colorEdited = false
+    private var pinnedEdited = false
+    private var favoriteEdited = false
 
-    init {
-        if (argNoteId != null) {
-            viewModelScope.launch {
-                val existing = repository.getNote(argNoteId)
-                if (hasUserEdit) return@launch // user already started editing before the load resolved
-                _uiState.value = if (existing != null) {
-                    existing.toUiState()
-                } else {
-                    _uiState.value.copy(isLoading = false)
-                }
+    /**
+     * Null for a brand-new note (nothing to load). For an existing note, [persist] joins this
+     * before writing anything: otherwise a debounced autosave that fires *before* the load
+     * resolves would write the pre-load default (blank) state for every field the user hasn't
+     * touched yet, wiping the note's real content instead of merely losing the load race.
+     */
+    private val initialLoadJob: Job? = argNoteId?.let { id ->
+        viewModelScope.launch {
+            val existing = repository.getNote(id)
+            val current = _uiState.value
+            _uiState.value = if (existing == null) {
+                current.copy(isLoading = false)
+            } else {
+                current.copy(
+                    noteId = existing.id,
+                    title = if (titleEdited) current.title else existing.title,
+                    content = if (contentEdited) current.content else existing.content,
+                    colorHex = if (colorEdited) current.colorHex else existing.colorHex,
+                    isPinned = if (pinnedEdited) current.isPinned else existing.isPinned,
+                    isFavorite = if (favoriteEdited) current.isFavorite else existing.isFavorite,
+                    isLoading = false,
+                    // Once deleted (e.g. the user hit delete before this load resolved),
+                    // never let a load result revert that.
+                    isDeleted = current.isDeleted || existing.isDeleted,
+                    createdAt = existing.createdAt,
+                )
             }
         }
+    }
 
+    init {
         autosaveRequests
             .debounce(AUTOSAVE_DEBOUNCE_MS)
-            .onEach {
-                try {
-                    persist()
-                    _uiState.value = _uiState.value.copy(saveError = false)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    // Keep the collector alive so later edits still get a save attempt,
-                    // and keep the unsaved (dirty) title/content in state for a retry.
-                    _uiState.value = _uiState.value.copy(saveError = true)
-                }
-            }
+            .onEach { safePersist() }
             .launchIn(viewModelScope)
     }
 
     fun onTitleChange(newTitle: String) {
-        hasUserEdit = true
+        titleEdited = true
         _uiState.value = _uiState.value.copy(title = newTitle, isLoading = false)
         autosaveRequests.tryEmit(Unit)
     }
 
     fun onContentChange(newContent: String) {
-        hasUserEdit = true
+        contentEdited = true
         _uiState.value = _uiState.value.copy(content = newContent, isLoading = false)
         autosaveRequests.tryEmit(Unit)
     }
 
     fun onColorSelected(colorHex: String?) {
-        hasUserEdit = true
+        colorEdited = true
         _uiState.value = _uiState.value.copy(colorHex = colorHex)
         autosaveRequests.tryEmit(Unit)
     }
 
     fun onTogglePin() {
-        hasUserEdit = true
+        pinnedEdited = true
         _uiState.value = _uiState.value.copy(isPinned = !_uiState.value.isPinned)
         autosaveRequests.tryEmit(Unit)
     }
 
     fun onToggleFavorite() {
-        hasUserEdit = true
+        favoriteEdited = true
         _uiState.value = _uiState.value.copy(isFavorite = !_uiState.value.isFavorite)
         autosaveRequests.tryEmit(Unit)
     }
 
-    fun onDeleteNote() {
+    /**
+     * Moves the note to trash and suspends until that write completes (or throws).
+     * Deliberately a plain suspend function rather than an internal `viewModelScope.launch`:
+     * call it from the caller's own coroutine scope (e.g. the UI's back handler) and await
+     * it before navigating away, so the write can't be silently orphaned by the ViewModel
+     * being cleared mid-navigation, and a failure isn't hidden behind a navigation that
+     * already happened.
+     */
+    suspend fun deleteNote() {
         val id = _uiState.value.noteId
-        // Set synchronously (not inside the launch below) so any autosave already queued
-        // behind saveMutex sees isDeleted=true once it gets the lock, instead of blindly
-        // re-inserting the note and undoing the trash.
-        _uiState.value = _uiState.value.copy(isDeleted = true)
+        // Set synchronously so any autosave already queued behind saveMutex sees
+        // isDeleted=true once it gets the lock, instead of re-inserting the note.
+        _uiState.value = _uiState.value.copy(isDeleted = true, deleteError = false)
         if (id == null) return // never persisted, nothing to trash
-        viewModelScope.launch {
+        try {
             saveMutex.withLock { repository.moveToTrash(id) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            _uiState.value = _uiState.value.copy(isDeleted = false, deleteError = true)
+            throw e
         }
     }
 
-    /** Call when leaving the screen to flush any pending debounced save immediately. */
-    fun flushPendingSave() {
-        viewModelScope.launch {
-            try {
-                persist()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                _uiState.value = _uiState.value.copy(saveError = true)
-            }
-        }
+    /**
+     * Flushes any pending debounced save and suspends until it's done. Call this from the
+     * caller's own coroutine scope before navigating away (see [deleteNote] for why it's a
+     * plain suspend function rather than something launched internally).
+     */
+    suspend fun flushPendingSave() {
+        safePersist()
+    }
+
+    /**
+     * Best-effort fallback for exits that don't go through an explicit, awaited call to
+     * [flushPendingSave] (e.g. the composable being torn down some other way). Fire-and-forget
+     * on viewModelScope, so unlike [flushPendingSave] it is *not* guaranteed to complete.
+     */
+    fun flushPendingSaveBestEffort() {
+        viewModelScope.launch { safePersist() }
     }
 
     /** Retries a save that previously failed; safe to call even if nothing is pending. */
@@ -154,7 +189,21 @@ class NoteEditorViewModel @Inject constructor(
         autosaveRequests.tryEmit(Unit)
     }
 
+    private suspend fun safePersist() {
+        try {
+            persist()
+            _uiState.value = _uiState.value.copy(saveError = false)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // Keep the collector/caller alive so later edits still get a save attempt,
+            // and keep the unsaved (dirty) title/content in state for a retry.
+            _uiState.value = _uiState.value.copy(saveError = true)
+        }
+    }
+
     private suspend fun persist() {
+        initialLoadJob?.join() // don't write pre-load default state over a real existing note
         saveMutex.withLock {
             // Re-read state *after* acquiring the lock: if another save already ran while we
             // were waiting, this picks up its result (e.g. the id it assigned) instead of a
@@ -179,16 +228,4 @@ class NoteEditorViewModel @Inject constructor(
             }
         }
     }
-
-    private fun Note.toUiState() = NoteEditorUiState(
-        noteId = id,
-        title = title,
-        content = content,
-        colorHex = colorHex,
-        isPinned = isPinned,
-        isFavorite = isFavorite,
-        isLoading = false,
-        isDeleted = isDeleted,
-        createdAt = createdAt,
-    )
 }

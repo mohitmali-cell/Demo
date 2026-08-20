@@ -1,5 +1,6 @@
 package com.mohitmali.notes.ui.editor
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -30,6 +31,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -43,6 +45,8 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import com.mohitmali.notes.R
 import com.mohitmali.notes.ui.theme.NoteColorNameRes
 import com.mohitmali.notes.ui.theme.NoteColorPalette
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -51,9 +55,36 @@ fun NoteEditorScreen(
     viewModel: NoteEditorViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    val scope = rememberCoroutineScope()
+
+    // Only navigates away once the trash write actually succeeds, so a failure leaves the
+    // note visible (restored by the ViewModel) instead of silently disappearing.
+    fun requestDelete() {
+        scope.launch {
+            try {
+                viewModel.deleteNote()
+                onBack()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Stay on screen; uiState.deleteError now reflects the failure.
+            }
+        }
+    }
+
+    // Covers the system back gesture/button, which bypasses the top-bar icon below.
+    BackHandler {
+        scope.launch {
+            viewModel.flushPendingSave()
+            onBack()
+        }
+    }
 
     DisposableEffect(Unit) {
-        onDispose { viewModel.flushPendingSave() }
+        // Best-effort only: BackHandler and the icons below already await their save/delete
+        // before navigating, so this only catches the composable being torn down some other
+        // way (see NoteEditorViewModel.flushPendingSaveBestEffort).
+        onDispose { viewModel.flushPendingSaveBestEffort() }
     }
 
     Scaffold(
@@ -61,7 +92,12 @@ fun NoteEditorScreen(
             TopAppBar(
                 title = {},
                 navigationIcon = {
-                    IconButton(onClick = { viewModel.flushPendingSave(); onBack() }) {
+                    IconButton(onClick = {
+                        scope.launch {
+                            viewModel.flushPendingSave()
+                            onBack()
+                        }
+                    }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
                     }
                 },
@@ -78,7 +114,7 @@ fun NoteEditorScreen(
                             contentDescription = stringResource(if (uiState.isFavorite) R.string.action_unfavorite else R.string.action_favorite),
                         )
                     }
-                    IconButton(onClick = { viewModel.onDeleteNote(); onBack() }) {
+                    IconButton(onClick = ::requestDelete) {
                         Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.action_delete))
                     }
                 },
@@ -98,6 +134,11 @@ fun NoteEditorScreen(
             if (uiState.saveError) {
                 TextButton(onClick = viewModel::retrySave) {
                     Text(stringResource(R.string.save_error))
+                }
+            }
+            if (uiState.deleteError) {
+                TextButton(onClick = ::requestDelete) {
+                    Text(stringResource(R.string.delete_error))
                 }
             }
             TextField(
