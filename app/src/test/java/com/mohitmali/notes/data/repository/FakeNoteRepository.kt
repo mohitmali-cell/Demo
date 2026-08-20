@@ -1,6 +1,7 @@
 package com.mohitmali.notes.data.repository
 
 import com.mohitmali.notes.data.local.Note
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -12,6 +13,9 @@ class FakeNoteRepository : NoteRepository {
     private var nextId = 1L
     var purgeCalls = 0
         private set
+
+    /** Simulates a slow `getNote` lookup, e.g. to test races with in-flight edits. */
+    var loadDelayMillis = 0L
 
     fun setNotes(notes: List<Note>) {
         state.value = notes
@@ -39,7 +43,10 @@ class FakeNoteRepository : NoteRepository {
                 .sortedWith(pinnedThenRecentComparator)
         }
 
-    override suspend fun getNote(id: Long): Note? = state.value.find { it.id == id }
+    override suspend fun getNote(id: Long): Note? {
+        if (loadDelayMillis > 0) delay(loadDelayMillis)
+        return state.value.find { it.id == id }
+    }
 
     override suspend fun saveNote(note: Note): Long {
         val id = if (note.id == 0L) nextId++ else note.id

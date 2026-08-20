@@ -1,6 +1,8 @@
 package com.mohitmali.notes.ui.theme
 
+import androidx.annotation.StringRes
 import androidx.compose.ui.graphics.Color
+import com.mohitmali.notes.R
 
 val Amber40 = Color(0xFFB25E00)
 val Amber80 = Color(0xFFFFB74D)
@@ -22,4 +24,17 @@ val NoteColorPalette = listOf(
     "#B3E5FC", // blue
     "#D1C4E9", // purple
     "#F8BBD0", // pink
+)
+
+/** Content-description labels for [NoteColorPalette], in the same order, for TalkBack. */
+@StringRes
+val NoteColorNameRes: List<Int> = listOf(
+    R.string.color_none,
+    R.string.color_red,
+    R.string.color_orange,
+    R.string.color_yellow,
+    R.string.color_green,
+    R.string.color_blue,
+    R.string.color_purple,
+    R.string.color_pink,
 )

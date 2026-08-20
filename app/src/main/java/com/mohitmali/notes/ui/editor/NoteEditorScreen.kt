@@ -24,6 +24,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -33,9 +34,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.selection.selectable
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.mohitmali.notes.R
+import com.mohitmali.notes.ui.theme.NoteColorNameRes
 import com.mohitmali.notes.ui.theme.NoteColorPalette
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -89,6 +95,11 @@ fun NoteEditorScreen(
                 selectedColorHex = uiState.colorHex,
                 onColorSelected = viewModel::onColorSelected,
             )
+            if (uiState.saveError) {
+                TextButton(onClick = viewModel::retrySave) {
+                    Text(stringResource(R.string.save_error))
+                }
+            }
             TextField(
                 value = uiState.title,
                 onValueChange = viewModel::onTitleChange,
@@ -132,12 +143,12 @@ private fun ColorPickerRow(
             .padding(vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        NoteColorPalette.forEach { hex ->
+        NoteColorPalette.forEachIndexed { index, hex ->
             val isNone = hex == NoteColorPalette.first()
             val color = Color(android.graphics.Color.parseColor(hex))
             val isSelected = selectedColorHex == hex || (selectedColorHex == null && isNone)
+            val name = stringResource(NoteColorNameRes[index])
             Surface(
-                onClick = { onColorSelected(if (isNone) null else hex) },
                 color = color,
                 shape = CircleShape,
                 border = if (isSelected) {
@@ -146,8 +157,14 @@ private fun ColorPickerRow(
                     androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                 },
                 modifier = Modifier
-                    .size(28.dp)
-                    .clip(CircleShape),
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .selectable(
+                        selected = isSelected,
+                        role = Role.RadioButton,
+                        onClick = { onColorSelected(if (isNone) null else hex) },
+                    )
+                    .semantics { contentDescription = name },
             ) {}
         }
     }

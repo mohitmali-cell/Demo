@@ -22,10 +22,9 @@ class TrashViewModel @Inject constructor(
     private val repository: NoteRepository,
 ) : ViewModel() {
 
-    init {
-        // Auto-purge notes older than the 30-day retention window whenever Trash opens.
-        viewModelScope.launch { repository.purgeExpiredTrash() }
-    }
+    // Retention-window auto-purge is intentionally not wired up here: the approved MVP
+    // scope for AACD-1 is manual delete/restore only. A scheduled (WorkManager) purge is
+    // deferred to a follow-up ticket; `repository.purgeExpiredTrash()` stays available for it.
 
     val uiState: StateFlow<TrashUiState> = repository.observeTrashedNotes()
         .map { TrashUiState(notes = it, isLoading = false) }

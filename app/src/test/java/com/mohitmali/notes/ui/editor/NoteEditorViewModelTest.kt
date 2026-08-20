@@ -7,6 +7,7 @@ import com.mohitmali.notes.data.local.Note
 import com.mohitmali.notes.data.repository.FakeNoteRepository
 import com.mohitmali.notes.ui.navigation.Screen
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -124,6 +125,77 @@ class NoteEditorViewModelTest {
         val id = vm.uiState.value.noteId
         assertThat(id).isNotNull()
         assertThat(repository.getNote(id!!)?.content).isEqualTo("Quick note")
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `a save queued behind delete does not resurrect the note`() = runTest {
+        val id = repository.saveNote(Note(title = "Bye"))
+        val vm = viewModel(noteId = id)
+        val collectJob = launch { vm.uiState.collect {} }
+        advanceUntilIdle()
+
+        // Edit (queues a debounced save), then delete before the debounce fires.
+        vm.onTitleChange("Edited after delete request")
+        vm.onDeleteNote()
+        advanceUntilIdle() // lets both the delete and the (still-pending) debounced save run
+
+        val saved = repository.getNote(id)
+        assertThat(saved?.isDeleted).isTrue()
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `back navigation flush and dispose flush do not insert a new note twice`() = runTest {
+        val vm = viewModel()
+        val collectJob = launch { vm.uiState.collect {} }
+        advanceUntilIdle()
+
+        vm.onContentChange("Only once")
+        // Mirrors NoteEditorScreen: the back-arrow IconButton flushes, then onDispose flushes too.
+        vm.flushPendingSave()
+        vm.flushPendingSave()
+        advanceUntilIdle()
+
+        assertThat(repository.observeActiveNotes().first()).hasSize(1)
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `clearing an existing note persists the blank content`() = runTest {
+        val id = repository.saveNote(Note(title = "Has content", content = "Body"))
+        val vm = viewModel(noteId = id)
+        val collectJob = launch { vm.uiState.collect {} }
+        advanceUntilIdle()
+
+        vm.onTitleChange("")
+        vm.onContentChange("")
+        advanceTimeBy(500)
+        advanceUntilIdle()
+
+        val saved = repository.getNote(id)
+        assertThat(saved?.title).isEmpty()
+        assertThat(saved?.content).isEmpty()
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `a slow initial load does not clobber edits made while it was in flight`() = runTest {
+        val id = repository.saveNote(Note(title = "Original", content = "Original body"))
+        repository.loadDelayMillis = 1_000
+        val vm = viewModel(noteId = id)
+        val collectJob = launch { vm.uiState.collect {} }
+
+        // User starts typing before repository.getNote(id) resolves.
+        advanceTimeBy(100)
+        vm.onTitleChange("Typed while loading")
+        advanceUntilIdle()
+
+        assertThat(vm.uiState.value.title).isEqualTo("Typed while loading")
 
         collectJob.cancel()
     }
