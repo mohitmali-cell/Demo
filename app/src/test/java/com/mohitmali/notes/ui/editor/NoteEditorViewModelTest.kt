@@ -318,4 +318,33 @@ class NoteEditorViewModelTest {
 
         collectJob.cancel()
     }
+
+    @Test
+    fun `retryLoad recovers from a failed initial load and resumes normal saving`() = runTest {
+        val id = repository.saveNote(Note(title = "Original", content = "Original body"))
+        repository.getNoteError = RuntimeException("boom")
+        val vm = viewModel(noteId = id)
+        val collectJob = launch { vm.uiState.collect {} }
+        advanceUntilIdle()
+
+        assertThat(vm.uiState.value.loadError).isTrue()
+
+        repository.getNoteError = null
+        vm.retryLoad()
+        advanceUntilIdle()
+
+        // The retry actually re-read the note (not just cleared the flag): real content is
+        // now in state, and it's safe to write again.
+        assertThat(vm.uiState.value.loadError).isFalse()
+        assertThat(vm.uiState.value.title).isEqualTo("Original")
+        assertThat(vm.uiState.value.content).isEqualTo("Original body")
+
+        vm.onContentChange("Edited after recovery")
+        advanceTimeBy(500)
+        advanceUntilIdle()
+
+        assertThat(repository.getNote(id)?.content).isEqualTo("Edited after recovery")
+
+        collectJob.cancel()
+    }
 }

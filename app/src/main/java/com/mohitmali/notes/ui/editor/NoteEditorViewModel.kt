@@ -85,9 +85,16 @@ class NoteEditorViewModel @Inject constructor(
      * before writing anything: otherwise a debounced autosave that fires *before* the load
      * resolves would write the pre-load default (blank) state for every field the user hasn't
      * touched yet, wiping the note's real content instead of merely losing the load race.
+     *
+     * A `var`, not a `val`: [retryLoad] reassigns it to retry a failed load. Both the initial
+     * assignment and every reassignment happen on viewModelScope's Main.immediate dispatcher,
+     * same as everything else here, so no extra synchronization is needed.
      */
-    private val initialLoadJob: Job? = argNoteId?.let { id ->
-        viewModelScope.launch {
+    private var initialLoadJob: Job? = null
+
+    private fun loadNote(id: Long) {
+        initialLoadJob = viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isLoading = true, loadError = false)
             try {
                 val existing = repository.getNote(id)
                 val current = _uiState.value
@@ -113,13 +120,26 @@ class NoteEditorViewModel @Inject constructor(
             } catch (e: Exception) {
                 // `Job.join()` in `persist()` completes normally even though this coroutine
                 // threw — it does not rethrow like `Deferred.await()` would. loadError is
-                // what actually blocks `persist()` from writing the still-default state.
+                // what actually blocks `persist()` from writing the still-default state, and
+                // (via NoteEditorScreen) disables further editing so nothing typed after this
+                // point is silently discarded by a later navigate-away.
                 _uiState.value = _uiState.value.copy(isLoading = false, loadError = true)
             }
         }
     }
 
+    /**
+     * Retries a failed initial load. NoteEditorScreen disables editing while `loadError` is
+     * set and offers this as the only way forward (besides navigating away with nothing
+     * saved), so the guard here is defensive rather than load-bearing.
+     */
+    fun retryLoad() {
+        val id = argNoteId ?: return
+        if (_uiState.value.loadError) loadNote(id)
+    }
+
     init {
+        argNoteId?.let(::loadNote)
         autosaveRequests
             .debounce(AUTOSAVE_DEBOUNCE_MS)
             .onEach { safePersist() }

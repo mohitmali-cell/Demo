@@ -108,13 +108,13 @@ fun NoteEditorScreen(
                     }
                 },
                 actions = {
-                    IconButton(onClick = viewModel::onTogglePin) {
+                    IconButton(onClick = viewModel::onTogglePin, enabled = !uiState.loadError) {
                         Icon(
                             imageVector = if (uiState.isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
                             contentDescription = stringResource(if (uiState.isPinned) R.string.action_unpin else R.string.action_pin),
                         )
                     }
-                    IconButton(onClick = viewModel::onToggleFavorite) {
+                    IconButton(onClick = viewModel::onToggleFavorite, enabled = !uiState.loadError) {
                         Icon(
                             imageVector = if (uiState.isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
                             contentDescription = stringResource(if (uiState.isFavorite) R.string.action_unfavorite else R.string.action_favorite),
@@ -136,6 +136,7 @@ fun NoteEditorScreen(
             ColorPickerRow(
                 selectedColorHex = uiState.colorHex,
                 onColorSelected = viewModel::onColorSelected,
+                enabled = !uiState.loadError,
             )
             if (uiState.saveError) {
                 TextButton(onClick = viewModel::retrySave) {
@@ -148,13 +149,17 @@ fun NoteEditorScreen(
                 }
             }
             if (uiState.loadError) {
-                // Not a TextButton: there's no retry action wired to it, since re-emitting an
-                // autosave request would just hit the same loadError skip in persist().
-                Text(stringResource(R.string.load_error))
+                // Editing is disabled below while this is showing (see the `enabled` params
+                // throughout this screen), so retrying the load is the only way to make
+                // further edits stick — there's nothing else for this button to race with.
+                TextButton(onClick = viewModel::retryLoad) {
+                    Text(stringResource(R.string.load_error))
+                }
             }
             TextField(
                 value = uiState.title,
                 onValueChange = viewModel::onTitleChange,
+                enabled = !uiState.loadError,
                 placeholder = { Text(stringResource(R.string.new_note_title_hint)) },
                 textStyle = MaterialTheme.typography.titleLarge,
                 colors = TextFieldDefaults.colors(
@@ -168,6 +173,7 @@ fun NoteEditorScreen(
             TextField(
                 value = uiState.content,
                 onValueChange = viewModel::onContentChange,
+                enabled = !uiState.loadError,
                 placeholder = { Text(stringResource(R.string.new_note_body_hint)) },
                 textStyle = MaterialTheme.typography.bodyLarge,
                 colors = TextFieldDefaults.colors(
@@ -188,6 +194,7 @@ fun NoteEditorScreen(
 private fun ColorPickerRow(
     selectedColorHex: String?,
     onColorSelected: (String?) -> Unit,
+    enabled: Boolean,
 ) {
     Row(
         modifier = Modifier
@@ -213,6 +220,7 @@ private fun ColorPickerRow(
                     .clip(CircleShape)
                     .selectable(
                         selected = isSelected,
+                        enabled = enabled,
                         role = Role.RadioButton,
                         onClick = { onColorSelected(if (isNone) null else hex) },
                     )
